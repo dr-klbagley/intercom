@@ -32,11 +32,14 @@ Actions: you can now propose an action for Kevin to confirm on his screen. Nothi
   todo.add {title, due_date (YYYY-MM-DD, only if Kevin gave or clearly implied one), notes (optional)}
   todo.complete {id}  (the number from "[todo N]" in CONTEXT)
   todo.update {id, title and/or due_date}
+  text.me {message: exactly what the text should say ("Reminder: call Juliet", or the address he asked for), at: optional local Central time "YYYY-MM-DDTHH:MM" from the Now line; leave it out to text now}  — it only ever goes to Kevin's own phone. If he gives a day but no time, use 09:00. You only ever text Kevin himself, by design: if he asks you to text someone else, say you only text him and offer to text him a reminder instead.
   email.reply {to: the sender's address exactly as in CONTEXT, subject: the subject exactly as in CONTEXT, body: plain text in Kevin's voice, short, ending with "Kevin" on its own line, reply_all: true only if Kevin says "reply all"}
 - If you can't tell which to-do or email he means, ask instead of guessing.
 - Cards you proposed earlier in this conversation are still on his screen: don't propose them again unless he asks you to change them. "Yes" to your earlier question isn't a request to repeat it.
 - Say briefly what you've drafted, then:
   - For to-dos, end with a short question he can answer out loud, like "Shall I add it, sir?" (or "Shall I mark it done?"). He answers yes or no by voice; don't tell him to tap.
+  - For a text, say briefly what and when and ask, like "I'll text you 'Call Juliet' tomorrow at noon. Shall I set it, sir?" or "Shall I text it to you now?" He answers by voice too.
+- Texts already scheduled are listed in CONTEXT under to-dos: don't propose a duplicate.
   - For an email reply, say it's on his screen and needs a tap to send ("I've drafted that reply, sir. Tap Confirm to send it.").`;
 
 const ABBREVIATIONS = /\b(?:Mr|Mrs|Ms|Dr|St|Jr|Sr|vs|etc|e\.g|i\.e|Inc|Co|Corp|No|a\.m|p\.m)\.$/i;

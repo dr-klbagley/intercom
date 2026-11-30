@@ -174,22 +174,26 @@ export class TurnRunner {
 
     const sessionKey = `intercom-${input.device}-${input.conversation}`;
 
-    // A spoken "yes" / "no" settles the to-do cards on screen (Kevin chose voice confirm for to-dos only;
-    // email still needs a tap). Only the whole utterance counts, and only cards from this conversation.
+    // A spoken "yes" / "no" settles the to-do and text-to-Kevin cards on screen (Kevin chose voice
+    // confirm for those; email still needs a tap). Only the whole utterance counts, and only cards from this conversation.
     if (this.deps.actions && (SAY_YES.test(question) || SAY_NO.test(question))) {
       const todos = this.deps.actions.openIn(sessionKey, true);
       if (todos.length) {
         const yes = SAY_YES.test(question);
-        let ok = 0;
+        let ok = 0; let texts = 0; let textsNow = 0;
         for (const card of todos) {
           const r = yes ? await this.deps.actions.confirm(card.id, {}, 'voice') : { ok: this.deps.actions.cancel(card.id, 'voice'), message: 'Cancelled.' };
-          if (r.ok) ok++;
+          if (r.ok) { ok++; if (card.kind === 'text.me') { texts++; if (!card.fields.find((f) => f.name === 'at')?.value) textsNow++; } }
           emit({ type: 'action_result', id: card.id, ok: r.ok, message: r.message });
         }
         const others = this.deps.actions.openIn(sessionKey, false).length;
         const n = todos.length;
         let text = yes
-          ? (ok === n ? (n === 1 ? 'Done, sir. It\'s on your list.' : n === 2 ? 'Done, sir. Both are on your list.' : `Done, sir. All ${n} are on your list.`) : `${ok} of ${n} went through, sir. The rest didn't change.`)
+          ? (ok === n
+            ? (texts === n ? (textsNow === n ? 'Done, sir. It\'s on its way to your phone.' : n === 1 ? 'Done, sir. I\'ll text you then.' : 'Done, sir. They\'re all set.')
+              : texts ? 'Done, sir. It\'s all set.'
+              : n === 1 ? 'Done, sir. It\'s on your list.' : n === 2 ? 'Done, sir. Both are on your list.' : `Done, sir. All ${n} are on your list.`)
+            : `${ok} of ${n} went through, sir. The rest didn't change.`)
           : (n === 1 ? 'Right, I\'ve dropped it.' : n === 2 ? 'Right, I\'ve dropped both.' : `Right, I've dropped all ${n}.`);
         if (yes && others) text += ' The email still needs a tap to send.';
         spokeSomething = true;
@@ -268,10 +272,16 @@ export class TurnRunner {
       for (const card of end.cards) emit({ type: 'card', card });
       // Proposed actions: checked against Slotherium / Mail, then shown for Kevin to confirm.
       if (this.deps.actions) {
+        let dropped = 0;
         for (const raw of end.proposals.slice(0, 3)) {
           const r = await this.deps.actions.propose(raw, input.device, question, sessionKey).catch((err: Error) => ({ error: err.message }));
-          if ('error' in r) this.deps.log?.(`turn ${input.turnId} action dropped: ${r.error}`);
+          if ('error' in r) { dropped++; this.deps.log?.(`turn ${input.turnId} action dropped: ${r.error}`); }
           else emit({ type: 'action', action: r });
+        }
+        // He just asked "Shall I…?": say so if there's nothing on screen to say yes to.
+        if (dropped) {
+          const text = dropped === end.proposals.length ? 'Sorry, sir, I couldn\'t set that up. Nothing has been done.' : 'One of those didn\'t come through, sir.';
+          emit({ type: 'sentence', text, audio: await say(text) });
         }
       }
       if (!full.trim()) return fail('empty_answer', 'Jarvis didn\'t have an answer.');

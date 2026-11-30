@@ -12,7 +12,9 @@ export type Proposal =
   | { kind: 'todo.add'; title: string; due_date?: string; notes?: string }
   | { kind: 'todo.complete'; id: number }
   | { kind: 'todo.update'; id: number; title?: string; due_date?: string }
-  | { kind: 'email.reply'; to: string; subject: string; body: string; reply_all?: boolean };
+  | { kind: 'email.reply'; to: string; subject: string; body: string; reply_all?: boolean }
+  /** A text to Kevin's own phone (never anyone else): now, or at `at` (Central time). */
+  | { kind: 'text.me'; message: string; at?: string };
 
 /** What the page shows and lets Kevin edit. */
 export interface ActionView {
@@ -21,7 +23,7 @@ export interface ActionView {
   title: string;
   lines: string[];
   /** Editable fields and their current values. */
-  fields: { name: string; label: string; type: 'text' | 'date' | 'textarea'; value: string }[];
+  fields: { name: string; label: string; type: 'text' | 'date' | 'datetime-local' | 'textarea'; value: string }[];
   expiresAt: number;
 }
 
@@ -51,6 +53,8 @@ export interface ActionDeps {
   findMessage: (from: string, subject: string) => Promise<MailMessage[]>;
   /** Sends a reply to message `rowid` (scripts/mail_reply.applescript). */
   sendReply: (rowid: number, body: string, replyAll: boolean) => Promise<string>;
+  /** Schedules one text to Kevin at `at` (local "YYYY-MM-DDTHH:MM", Central time) through Hermes cron. */
+  scheduleText?: (message: string, at: string) => Promise<string>;
   /** Appends one line to the audit log in the vault. */
   audit: (line: string) => Promise<void>;
   ttlMs?: number;
@@ -64,6 +68,7 @@ export const SAY_NO = /^\s*(?:(?:no|nope|nah|cancel(?: (?:it|that|them|those|bot
 
 const ACTION_RE = /```intercom-action\s*([\s\S]*?)```/g;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const LOCAL_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
 const EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 
 /** Pulls every intercom-action block out of an answer (they are never spoken). */
@@ -102,10 +107,28 @@ export function parseProposal(raw: unknown): Proposal | undefined {
       if (!EMAIL.test(to) || !subject || !body) return undefined;
       return { kind: 'email.reply', to, subject, body, reply_all: r.reply_all === true };
     }
+    case 'text.me': {
+      const message = str(r.message, 3000);
+      const at = r.at === undefined || r.at === null || r.at === '' ? undefined : typeof r.at === 'string' ? r.at.trim().slice(0, 16) : '';
+      if (!message || (at !== undefined && !LOCAL_TIME.test(at))) return undefined;
+      return { kind: 'text.me', message, ...(at ? { at } : {}) };
+    }
     default:
       return undefined;
   }
 }
+
+/** Minutes from now until a Central-time "YYYY-MM-DDTHH:MM" (negative if past). */
+export function minutesUntil(at: string, now = new Date()): number {
+  const nowLocal = now.toLocaleString('sv-SE', { timeZone: 'America/Chicago' }).replace(' ', 'T').slice(0, 16);
+  const asUtc = (t: string) => Date.parse(`${t}:00Z`);
+  return (asUtc(at) - asUtc(nowLocal)) / 60_000;
+}
+
+export const niceTime = (at: string) => {
+  const d = new Date(`${at}:00`);
+  return `${d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}, ${d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
+};
 
 const niceDate = (d?: string) => (d ? new Date(`${d}T12:00:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) : '');
 
@@ -128,7 +151,18 @@ export class ActionStore {
     let view: ActionView;
     const extra: Partial<Pending> = {};
 
-    if (p.kind !== 'email.reply') {
+    if (p.kind === 'text.me') {
+      if (!this.deps.scheduleText) return { error: 'text reminders are not configured' };
+      if (p.at) {
+        const mins = minutesUntil(p.at);
+        if (mins < 1 || mins > 366 * 24 * 60) return { error: `text time ${p.at} is in the past or too far off` };
+      }
+      view = { id, kind: p.kind, expiresAt, title: p.at ? 'Text you later' : 'Text you now', lines: ['To your phone'],
+        fields: [
+          { name: 'message', label: 'Text', type: 'textarea', value: p.message },
+          { name: 'at', label: 'When (blank = now)', type: 'datetime-local', value: p.at ?? '' },
+        ] };
+    } else if (p.kind !== 'email.reply') {
       if (!this.deps.slotherium) return { error: 'Slotherium is not configured' };
       if (p.kind === 'todo.add') {
         view = { id, kind: p.kind, expiresAt, title: 'Add to your to-do list', lines: [],
@@ -165,11 +199,12 @@ export class ActionStore {
     return view;
   }
 
-  /** Open cards in this conversation, oldest first; `todosOnly` for what a spoken yes/no may settle. */
-  openIn(conversation: string, todosOnly: boolean): ActionView[] {
+  /** Open cards in this conversation, oldest first; `voiceOnly` for what a spoken yes/no may settle
+   * (to-dos and text reminders; an email always needs a tap). */
+  openIn(conversation: string, voiceOnly: boolean): ActionView[] {
     this.sweep();
     return [...this.pending.values()]
-      .filter((p) => p.conversation === conversation && (!todosOnly || p.view.kind.startsWith('todo.')))
+      .filter((p) => p.conversation === conversation && (!voiceOnly || p.view.kind !== 'email.reply'))
       .map((p) => p.view);
   }
 
@@ -212,6 +247,17 @@ export class ActionStore {
           if (!title || (due && !DATE.test(due))) throw new Error('the to-do needs a title and a valid date');
           await s!.call('update_todo', { id: p.todo!.id, ...(title !== p.todo!.title ? { title } : {}), ...(due && due !== p.todo!.due_date ? { due_date: due } : {}) });
           message = `Updated${due ? `, now due ${niceDate(due)}` : ''}.`; detail = `${p.todo!.title} → ${title}${due ? ` (due ${due})` : ''}`;
+          break;
+        }
+        case 'text.me': {
+          const text = edited('message'); const later = (edited('at') ?? '').slice(0, 16);
+          if (!text || text.length > 3000 || (later && !LOCAL_TIME.test(later))) throw new Error('the text needs a message and a valid time');
+          if (later && minutesUntil(later) < 1) throw new Error(`${later} has already passed`);
+          // "Now" is the next minute: Hermes's scheduler sends it on its next tick.
+          const at = later || new Date(Date.now() + 60_000).toLocaleString('sv-SE', { timeZone: 'America/Chicago' }).replace(' ', 'T').slice(0, 16);
+          const job = await this.deps.scheduleText!(text, at);
+          message = later ? `I'll text you ${niceTime(later)}.` : 'It\'s on its way to your phone.';
+          detail = `"${text.replace(/\s+/g, ' ').slice(0, 300)}" at ${at} (cron ${job})`;
           break;
         }
         case 'email.reply': {
@@ -269,4 +315,49 @@ export function vaultAudit(vaultDir: string) {
     const ts = new Date().toLocaleString('en-CA', { timeZone: 'America/Chicago', hour12: false }).replace(',', '');
     await fs.appendFile(file, `- ${ts} · ${line.replace(/\n/g, ' ')}\n`);
   };
+}
+
+/** Kevin's iMessage chat, as Hermes's BlueBubbles gateway knows it (~/.hermes/channel_directory.json). */
+export async function kevinTextTarget(hermesHome: string): Promise<string | undefined> {
+  try {
+    const dir = JSON.parse(await fs.readFile(path.join(hermesHome, 'channel_directory.json'), 'utf8'));
+    const chats = (dir.platforms?.bluebubbles ?? []) as { id: string; type: string }[];
+    const dm = chats.find((c) => c.type === 'dm' && c.id.startsWith('any;-;')) ?? chats.find((c) => c.type === 'dm');
+    return dm ? `bluebubbles:${dm.id}` : undefined;
+  } catch { return undefined; }
+}
+
+/** One-shot Hermes cron job that sends Kevin exactly `message` at `at` (Central time), like Jarvis's own reminders. */
+export function hermesTexter(hermesCli: string, target: string, scriptsDir: string) {
+  return async (message: string, at: string): Promise<string> => {
+    // The text goes out verbatim: a tiny script prints it and Hermes delivers that output with no AI in
+    // between (--no-agent). The recipient is fixed to Kevin's own chat; nothing Jarvis writes can change it.
+    const dir = path.join(scriptsDir, 'intercom-texts');
+    await fs.mkdir(dir, { recursive: true });
+    const script = path.join(dir, `${randomUUID()}.py`);
+    await fs.writeFile(script, `# Written by Intercom: one text to Kevin, confirmed by him.\nprint(${JSON.stringify(message)})\n`);
+    try {
+      const out = await run(hermesCli, ['cron', 'create', '--name', `Text: ${message.replace(/\s+/g, ' ')}`.slice(0, 80), '--deliver', target,
+        '--no-agent', '--script', path.relative(scriptsDir, script), '--no-wrap-response', '--timezone', 'America/Chicago', at], 60_000);
+      return out.match(/Created job: (\w+)/)?.[1] ?? 'created';
+    } catch (err) {
+      await fs.rm(script, { force: true });
+      throw err;
+    }
+  };
+}
+
+/** Text reminders already scheduled (by Intercom or by Jarvis over iMessage), for Jarvis's context. */
+export async function scheduledReminders(hermesHome: string, target: string): Promise<string> {
+  try {
+    const { jobs } = JSON.parse(await fs.readFile(path.join(hermesHome, 'cron', 'jobs.json'), 'utf8')) as { jobs: any[] };
+    const now = Date.now();
+    const due = jobs.filter((j) => j.enabled && j.schedule?.kind === 'once' && j.deliver === target && Date.parse(j.next_run_at ?? '') > now)
+      .sort((a, b) => Date.parse(a.next_run_at) - Date.parse(b.next_run_at));
+    if (!due.length) return 'None scheduled.';
+    return due.map((j) => {
+      const t = new Date(j.next_run_at).toLocaleString('en-US', { timeZone: 'America/Chicago', weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+      return `- ${t}: ${String(j.name).replace(/^(Text|Reminder):\s*/i, '').replace(/\s*reminder$/i, '')}`;
+    }).join('\n');
+  } catch { return 'Unavailable.'; }
 }

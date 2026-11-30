@@ -7,7 +7,7 @@ const RULES: [Topic, RegExp][] = [
   ['calendar', /\b(calendar|schedule|meetings?|agenda|appointments?|events?|busy|free|availability|today|tonight|tomorrow|this (morning|afternoon|evening|week)|next week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|what time|when (is|am|do)|conflicts?)\b/i],
   ['headlines', /\b(news|headlines?|stories|articles?|medicaid|health insurance|aca|marketplace|cms)\b/i],
   ['briefing', /\b(briefing|brief me|morning (summary|update)|catch me up|what('s| is) my day)\b/i],
-  ['todos', /\b(to-?dos?|to do list|todo list|my list|task list|tasks?|slotherium|on my plate|remind me to|mark (it|that|.{1,40}) (as )?(done|complete))\b/i],
+  ['todos', /\b(to-?dos?|to do list|todo list|my list|task list|tasks?|slotherium|on my plate|remind me( to)?|reminders?|text me|mark (it|that|.{1,40}) (as )?(done|complete))\b/i],
   ['research', /\b(research|fangorn|entmoot|reading list|briefs|research inbox)\b/i],
   ['linkedin', /\b(linked ?in|gandalf|rivendell|posts?|posting|weekly plan|thought leadership)\b/i],
   ['mindstone', /\b(mind ?stone|proposals?|corrections?|my preferences|waiting on me|pending approvals?)\b/i],

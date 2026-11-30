@@ -1,9 +1,10 @@
+import os from 'node:os';
 import path from 'node:path';
 import { createApp } from './app.js';
 import { loadConfig } from './config.js';
 import { ScriptGatherer } from './gather.js';
 import { hermesClient, hermesReachable } from './hermes.js';
-import { ActionStore, mailFinder, mailReplier, vaultAudit } from './actions.js';
+import { ActionStore, hermesTexter, kevinTextTarget, mailFinder, mailReplier, scheduledReminders, vaultAudit } from './actions.js';
 import { sidecarClient } from './sidecar.js';
 import { formatTodoContext, slotheriumClient, type Todo } from './slotherium.js';
 import { AudioStore, TurnRunner } from './turns.js';
@@ -17,6 +18,8 @@ const hermesOpts = {
 };
 const speech = sidecarClient(cfg.sidecarUrl);
 const audio = new AudioStore();
+const HERMES_HOME = path.join(os.homedir(), '.hermes');
+const textTarget = await kevinTextTarget(HERMES_HOME);
 const slotherium = cfg.slotheriumKey ? slotheriumClient(cfg.slotheriumUrl, cfg.slotheriumKey) : undefined;
 const gatherer = new ScriptGatherer({
   vaultDir: cfg.vaultDir,
@@ -27,7 +30,8 @@ const gatherer = new ScriptGatherer({
   todos: slotherium
     ? async () => {
         const [open, done] = await Promise.all([slotherium.call('list_todos', { status: 'open' }), slotherium.call('list_todos', { status: 'done' })]);
-        return formatTodoContext(open as Todo[], done as Todo[], new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' }));
+        const todos = formatTodoContext(open as Todo[], done as Todo[], new Date().toLocaleDateString('en-CA', { timeZone: 'America/Chicago' }));
+        return textTarget ? `${todos}\n\n### Texts scheduled to Kevin's phone\n${await scheduledReminders(HERMES_HOME, textTarget)}` : todos;
       }
     : undefined,
   scriptsDir: cfg.scriptsDir,
@@ -54,10 +58,11 @@ const actions = cfg.actions
       findMessage: mailFinder(path.join(path.dirname(cfg.webDir), 'scripts/mail_find.py')),
       sendReply: mailReplier(path.join(path.dirname(cfg.webDir), 'scripts/mail_reply.applescript')),
       audit: vaultAudit(cfg.vaultDir),
+      scheduleText: textTarget ? hermesTexter(path.join(path.dirname(cfg.gatherPython), 'hermes'), textTarget, path.join(HERMES_HOME, 'scripts')) : undefined,
       log,
     })
   : undefined;
-if (actions) log('actions are ON (INTERCOM_ACTIONS=1)');
+if (actions) log(`actions are ON (INTERCOM_ACTIONS=1)${textTarget ? '' : '; no iMessage chat found, so text reminders are off'}`);
 
 const runner = new TurnRunner({
   actions,

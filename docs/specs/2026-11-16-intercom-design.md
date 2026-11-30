@@ -205,7 +205,9 @@ Phase 2 lets Jarvis act by voice, but only after Kevin confirms on screen. **Rev
 | **Calendar invites** | accept, decline or tentative for one invite where Kevin is an attendee | **To decide (§14.5).** Apple's EventKit can read invites but cannot reply to them. |
 | **Simple email replies** | a short plain-text reply to one specific email | Apple Mail via AppleScript: `reply` to that exact message (found by its Mail id), sent from the account it arrived on. Reply to the sender only, unless Kevin says "reply all". |
 
-Not in phase 2: new emails to arbitrary people, texts, creating events. `kevin_mail_send.py` is not usable here: it only sends from Jarvis's iCloud to Kevin.
+| **Texts to Kevin** (added 2026-11-29) | `text.me` {message, optional `at` in Central time}: a text now, or a reminder later | A one-shot Hermes cron job (`hermes cron create --no-agent`) whose script prints the confirmed text verbatim, delivered over BlueBubbles to Kevin's own chat (read from `~/.hermes/channel_directory.json`). **Only ever to Kevin**: Jarvis can't name a recipient (Kevin, 2026-11-29). Scheduled texts are listed in the to-do context so Jarvis doesn't duplicate them. |
+
+Not in phase 2: new emails to arbitrary people, texts to anyone but Kevin, creating events. `kevin_mail_send.py` is not usable here: it only sends from Jarvis's iCloud to Kevin.
 
 ### 14.2 How Jarvis proposes (spike result)
 
@@ -248,7 +250,7 @@ First step: confirm which service hosts each account, then pick.
 ### 14.6 Recommendations for the rest (researched 2026-11-17; Kevin: to-dos are priority 1)
 
 **To-dos (built, priority 1).** Add, complete, reschedule and rename, with "Confirm all" for several at once; Jarvis sees open and recently completed to-dos and remembers the conversation. Next, if Kevin wants them:
-- ✅ *Voice confirm for to-dos only* (Kevin, 2026-11-17). A whole-utterance "yes" / "no" ("yes please", "go ahead", "cancel that") settles the open to-do cards of the same conversation without going to Jarvis; email cards still need a tap. Logged as "(voice)" in the audit.
+- ✅ *Voice confirm for to-dos and texts to Kevin* (Kevin, 2026-11-17; texts added 2026-11-29). A whole-utterance "yes" / "no" ("yes please", "go ahead", "cancel that") settles the open to-do and text cards of the same conversation without going to Jarvis; email cards still need a tap. Logged as "(voice)" in the audit.
 - *Household lists and assignment* ("add milk to the household list", "give that one to Blair"): Slotherium supports `list` and `assigned_to`, but Intercom would need the household's list names and user ids.
 
 **Calendar (recommended next).** Both of Kevin's accounts (Bagley Strategies, Healthy Together / twenty.co) are Google accounts in macOS.

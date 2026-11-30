@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ActionStore, extractActions, parseProposal, SAY_NO, SAY_YES, type MailMessage } from '../src/actions.js';
+import { ActionStore, extractActions, minutesUntil, parseProposal, SAY_NO, SAY_YES, type MailMessage } from '../src/actions.js';
 import { AudioStore, TurnRunner, type TurnEvent } from '../src/turns.js';
 import type { Slotherium, Todo } from '../src/slotherium.js';
 import { SpeechStream } from '../src/voice.js';
@@ -14,8 +14,9 @@ function setup(opts: { messages?: MailMessage[]; ttlMs?: number } = {}) {
   };
   const sendReply = vi.fn(async () => 'Sent');
   const audit = vi.fn(async () => {});
-  const store = new ActionStore({ slotherium, findMessage: async () => opts.messages ?? [MSG], sendReply, audit, ttlMs: opts.ttlMs });
-  return { store, calls, sendReply, audit };
+  const scheduleText = vi.fn(async () => 'abc123def456');
+  const store = new ActionStore({ slotherium, findMessage: async () => opts.messages ?? [MSG], sendReply, scheduleText, audit, ttlMs: opts.ttlMs });
+  return { store, calls, sendReply, scheduleText, audit };
 }
 
 describe('parseProposal', () => {
@@ -81,6 +82,30 @@ describe('ActionStore', () => {
   });
 });
 
+/** Central time, `days` from now, at hh:mm. */
+const central = (days: number, hm: string) => new Date(Date.now() + days * 86_400_000).toLocaleDateString('en-CA', { timeZone: 'America/Chicago' }) + 'T' + hm;
+
+describe('text reminders', () => {
+  it('accepts a message and a Central time, nothing else', () => {
+    expect(parseProposal({ kind: 'text.me', message: 'Call Juliet', at: '2026-11-30T12:00' })).toEqual({ kind: 'text.me', message: 'Call Juliet', at: '2026-11-30T12:00' });
+    expect(parseProposal({ kind: 'text.me', message: 'Call Juliet', at: 'tomorrow noon' })).toBeUndefined();
+    expect(parseProposal({ kind: 'text.me', at: '2026-11-30T12:00' })).toBeUndefined();
+    expect(minutesUntil('2026-11-30T12:00', new Date('2026-11-30T17:00:00Z'))).toBe(60); // it's 11:00 CST
+  });
+
+  it('schedules only on confirm, at Kevin\'s edited time, and never in the past', async () => {
+    const { store, scheduleText, audit } = setup();
+    expect(await store.propose({ kind: 'text.me', message: 'x', at: central(-1, '09:00') }, 'd1', 'q')).toHaveProperty('error');
+    const view = await store.propose({ kind: 'text.me', message: 'Call Juliet', at: central(1, '12:00') }, 'd1', 'text me tomorrow');
+    if ('error' in view) throw new Error(view.error);
+    expect(scheduleText).not.toHaveBeenCalled();
+    const r = await store.confirm(view.id, { at: central(1, '13:30') });
+    expect(r).toMatchObject({ ok: true, message: expect.stringMatching(/^I'll text you .*1:30/) });
+    expect(scheduleText).toHaveBeenCalledWith('Call Juliet', central(1, '13:30'));
+    expect(audit).toHaveBeenCalledWith(expect.stringMatching(/done \(tap\) · text\.me · "Call Juliet"/));
+  });
+});
+
 describe('spoken yes / no', () => {
   it('only the whole utterance counts', () => {
     for (const y of ['Yes.', 'Yes please.', 'Yeah, add it.', 'Go ahead, Jarvis.', 'Yes, add them. Thanks.', 'Okay.', 'Do it.', 'Sure, sir.']) expect(SAY_YES.test(y), y).toBe(true);
@@ -118,5 +143,21 @@ describe('spoken yes / no', () => {
     expect(calls.filter(([t]) => t === 'add_todo')).toHaveLength(1);
     expect(sendReply).not.toHaveBeenCalled();
     expect(asks).toHaveLength(2); // "Yes please." never went to Jarvis
+  });
+
+  it('confirms a text reminder by voice', async () => {
+    const scheduleText = vi.fn(async () => 'id');
+    const store = new ActionStore({ findMessage: async () => [], sendReply: async () => '', scheduleText, audit: async () => {} });
+    const runner = new TurnRunner({
+      speech: { transcribe: async () => '', speak: async () => Buffer.from('wav'), healthy: async () => true },
+      ask: async function* () { yield { type: 'delta' as const, text: `Shall I set it, sir?\n\`\`\`intercom-action\n{"kind":"text.me","message":"Call Juliet","at":"${central(1, '12:00')}"}\n\`\`\`` }; yield { type: 'done' as const, status: 'completed' as const }; },
+      gatherer: { gather: async () => ({ context: 'ctx', sources: [], live: false }) },
+      audio: new AudioStore(), voice: 'v', speed: 1, statusDelayMs: 60_000, longStatusDelayMs: 60_000, actions: store,
+    });
+    const run = async (text: string) => { const ev: TurnEvent[] = []; await runner.run({ turnId: crypto.randomUUID(), device: 'd1', conversation: 'c', text, speak: false }, (e) => ev.push(e)); return ev; };
+    await run('Text me a reminder to call Juliet tomorrow at noon.');
+    const yes = await run('Yes.');
+    expect(yes.find((e) => e.type === 'sentence')).toMatchObject({ text: "Done, sir. I'll text you then." });
+    expect(scheduleText).toHaveBeenCalledWith('Call Juliet', central(1, '12:00'));
   });
 });
